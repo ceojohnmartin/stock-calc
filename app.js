@@ -6,11 +6,14 @@
   function lsGet(k, d) { try { var v = localStorage.getItem(LS + k); return v === null ? d : v; } catch (e) { return d; } }
   function lsSet(k, v) { try { localStorage.setItem(LS + k, v); } catch (e) {} }
 
-  var el = { entry: $("entry"), low: $("low"), risk: $("risk"), bp: $("bp") };
+  var el = { entry: $("entry"), low: $("low"), risk: $("risk"), bp: $("bp"), acct: $("acct"), daily: $("daily") };
   var tiers = []; try { tiers = JSON.parse(lsGet("tiers", "[]")) || []; } catch (e) { tiers = []; }
   var state = { ratio: parseFloat(lsGet("ratio", "2")) || 2, auto: lsGet("auto", "1") === "1", last: null, useLow: false, manualStop: null };
   el.risk.value = lsGet("risk", "25");
   el.bp.value = lsGet("bp", "");
+  el.acct.value = lsGet("acct", "700");
+  el.daily.value = lsGet("daily", "75");
+  state.mode = lsGet("mode", "allin") === "risk" ? "risk" : "allin";
 
   function num(s) { s = String(s).replace(/[$,\s]/g, ""); return s === "" || isNaN(+s) ? "" : +s; }
   function fmt(p) { p = +p; return p >= 1 ? C.r4(p).toFixed(2) : C.r4(p).toFixed(4); }
@@ -37,31 +40,45 @@
 
   /* ---------- render ---------- */
   function current() {
-    var o = { entry: num(el.entry.value), risk: num(el.risk.value), ratio: state.ratio, bp: num(el.bp.value), tiers: tiers };
+    var o = { entry: num(el.entry.value), risk: num(el.risk.value), ratio: state.ratio, bp: num(el.bp.value), tiers: tiers,
+      mode: state.mode, account: num(el.acct.value), dailyLimit: num(el.daily.value) };
     if (state.useLow && num(el.low.value) !== "") o.pullbackLow = num(el.low.value);
     var r = C.autoCalc(o);
     if (r.ok && state.manualStop !== null && !(o.pullbackLow !== undefined)) {
       // spoken "stop X": explicit stop for this entry
-      var m = C.compute({ entry: o.entry, stop: state.manualStop, risk: o.risk, ratio: o.ratio, bp: o.bp });
+      var mc = { entry: o.entry, stop: state.manualStop, risk: o.risk, ratio: o.ratio, bp: o.bp };
+      if (o.mode === "allin" && o.account > 0 && o.entry > 0) mc.shares = Math.floor(o.account / o.entry + 1e-9);
+      var m = C.compute(mc);
+      if (m.ok) { C.addDayWarning(m, o.dailyLimit); m.mode = o.mode; }
       if (!m.ok) return m;
       r = m; r.source = "manual"; r.stopStr = (+state.manualStop).toFixed(o.entry >= 1 ? 2 : 4);
       r.stopNote = "Stop you said: " + r.stopStr + " (" + C.cents(r.rps) + " under entry). Clear to go back to auto.";
     }
     if (!r.ok && state.useLow && o.pullbackLow === undefined && num(el.entry.value) !== "") {
-      var ra = C.autoCalc({ entry: o.entry, risk: o.risk, ratio: o.ratio, bp: o.bp, tiers: tiers });
+      var ra = C.autoCalc({ entry: o.entry, risk: o.risk, ratio: o.ratio, bp: o.bp, tiers: tiers, mode: o.mode, account: o.account, dailyLimit: o.dailyLimit });
       if (ra.ok) { ra.needLow = true; return ra; }
     }
     return r;
   }
+  function fitNumbers() {
+    document.querySelectorAll("#out .big .v").forEach(function (e) {
+      e.style.fontSize = "";
+      var base = parseFloat(getComputedStyle(e).fontSize), size = base, guard = 0;
+      while (e.scrollWidth > e.clientWidth + 1 && size > 14 && guard++ < 40) { size -= 1; e.style.fontSize = size + "px"; }
+    });
+  }
+  var fitT = null; window.addEventListener("resize", function () { clearTimeout(fitT); fitT = setTimeout(fitNumbers, 80); });
   function render() {
     var r = current(); state.last = r;
     var out = $("out"), msg = $("msg");
     $("tCost").classList.remove("bad"); $("fLow").classList.remove("bad");
     out.classList.toggle("err", !r.ok);
     $("plTag").textContent = state.useLow && num(el.low.value) !== "" && r.ok && r.source === "pullback" ? "low " + fmt(el.low.value) + " \u2192 stop " + r.stopStr : "";
-    setT("setTag", "$" + (num(el.risk.value) || "?") + " risk \u00B7 " + state.ratio + ":1");
+    setT("setTag", (state.mode === "allin" ? "All in $" + (num(el.acct.value) || "?") : "$" + (num(el.risk.value) || "?") + " risk") + " \u00B7 " + state.ratio + ":1");
+    $("modeAll").setAttribute("aria-pressed", state.mode === "allin"); $("modeRisk").setAttribute("aria-pressed", state.mode === "risk");
     if (!r.ok) {
-      ["oStop", "oTarget", "oShares", "oRisk", "oProfit", "oHalf", "oCost"].forEach(function (i) { setT(i, "\u2014"); });
+      ["oStop", "oTarget", "oShares", "oLoss", "oGain", "oHalf", "oCost"].forEach(function (i) { setT(i, "\u2014"); });
+      fitNumbers();
       ["oStopS", "oTpS", "oSharesS", "oHalfS", "oCostS"].forEach(function (i) { setT(i, "\u00a0"); });
       setT("stopNote", "");
       msg.innerHTML = r.neutral ? "" : '<span class="e">\u26d4 ' + r.error + "</span>";
@@ -70,13 +87,14 @@
     }
     var dec = r.entry >= 1 ? 2 : 4;
     setT("oStop", r.stopStr);
+    fitNumbers();
     setT("oStopS", C.cents(r.rps) + " risk/share");
     setT("oTarget", r.targetStr);
     setT("oTpS", "+" + C.cents(C.r4(r.target - r.entry)) + " \u00B7 " + r.ratio + ":1");
     setT("oShares", String(r.shares));
-    setT("oSharesS", "$" + (num(el.risk.value)) + " max risk");
-    setT("oRisk", "$" + C.money(r.atRisk));
-    setT("oProfit", "$" + C.money(r.profit));
+    setT("oSharesS", state.mode === "allin" ? "all in $" + num(el.acct.value) : "$" + (num(el.risk.value)) + " max risk");
+    setT("oLoss", "\u2212$" + C.money(r.atRisk));
+    setT("oGain", "+$" + C.money(r.profit));
     setT("oHalf", String(r.half));
     setT("oHalfS", r.rest + " left");
     setT("oCost", "$" + Math.round(r.cost).toLocaleString("en-US"));
@@ -85,7 +103,8 @@
     var note = r.stopNote || "";
     $("stopNote").innerHTML = note ? "<b>" + note.replace("(tier", "(tier").replace(/ \(/, "</b> (") + (r.source === "auto" ? " \u00B7 change in settings" : "") : "";
     if (r.needLow) $("stopNote").innerHTML = "<b>Type the pullback low</b> to use it; showing the auto stop for now";
-    var w = r.warnings.map(function (x) { return '<div class="w">\u26a0\ufe0f ' + x + "</div>"; }).join("");
+    var w = r.dayWarn ? '<div class="daywarn">\u26d4 ' + r.dayWarnText + "</div>" : "";
+    w += r.warnings.map(function (x) { return '<div class="w">\u26a0\ufe0f ' + x + "</div>"; }).join("");
     if (r.source === "pullback" && r.tier && r.dist > 3 * r.tier.dist) w += '<div class="w">\u26a0\ufe0f That stop is much wider than the usual ' + C.cents(r.tier.dist) + " for this price.</div>";
     msg.innerHTML = w;
     scheduleSave();
@@ -96,7 +115,12 @@
   el.low.addEventListener("input", function () { state.useLow = true; state.manualStop = null; render(); });
   el.risk.addEventListener("input", function () { lsSet("risk", el.risk.value); render(); });
   el.bp.addEventListener("input", function () { lsSet("bp", el.bp.value); render(); });
-  [el.entry, el.low, el.risk, el.bp].forEach(function (i) {
+  el.acct.addEventListener("input", function () { lsSet("acct", el.acct.value); render(); });
+  el.daily.addEventListener("input", function () { lsSet("daily", el.daily.value); render(); });
+  function setSizeMode(m) { state.mode = m; lsSet("mode", m); render(); }
+  $("modeAll").addEventListener("click", function () { setSizeMode("allin"); });
+  $("modeRisk").addEventListener("click", function () { setSizeMode("risk"); });
+  [el.entry, el.low, el.risk, el.bp, el.acct, el.daily].forEach(function (i) {
     i.addEventListener("keydown", function (e) { if (e.key === "Enter") i.blur(); });
     i.addEventListener("focus", function () { setTimeout(function () { try { i.select(); } catch (e) {} }, 0); });
   });
@@ -136,9 +160,9 @@
   function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(pushHist, 1600); }
   function pushHist() {
     var r = state.last; if (!r || !r.ok) return;
-    var key = [r.entry, r.stop, r.risk, r.ratio].join("|");
+    var key = [r.entry, r.stop, r.shares, r.ratio, state.mode].join("|");
     if (key === lastKey) return; lastKey = key;
-    var h = { e: el.entry.value, low: r.source === "pullback" ? el.low.value : "", ms: r.source === "manual" ? state.manualStop : null, r: el.risk.value, x: state.ratio, bp: el.bp.value,
+    var h = { e: el.entry.value, low: r.source === "pullback" ? el.low.value : "", ms: r.source === "manual" ? state.manualStop : null, r: el.risk.value, x: state.ratio, bp: el.bp.value, mode: state.mode, acct: el.acct.value,
       sum: { e: fmt(r.entry), s: r.stopStr, t: r.targetStr, sh: r.shares } };
     hist = hist.filter(function (x) { return !(x.sum.e === h.sum.e && x.sum.s === h.sum.s && x.r === h.r && x.x === h.x); });
     hist.unshift(h); hist = hist.slice(0, 10);
@@ -158,6 +182,8 @@
     state.ratio = h.x; lsSet("ratio", h.x); el.bp.value = h.bp || ""; lsSet("bp", el.bp.value);
     el.low.value = h.low || ""; state.useLow = !!h.low; $("plBox").open = !!h.low;
     state.manualStop = h.ms || null;
+    if (h.mode) { state.mode = h.mode; lsSet("mode", h.mode); }
+    if (h.acct) { el.acct.value = h.acct; lsSet("acct", h.acct); }
     paintChips(); render(); window.scrollTo({ top: 0, behavior: "smooth" });
   });
   $("histClear").addEventListener("click", function () { hist = []; lsSet("hist2", "[]"); lastKey = ""; renderHist(); });
@@ -200,6 +226,7 @@
     if (p.risk !== undefined) { el.risk.value = String(p.risk); lsSet("risk", el.risk.value); did = true; }
     if (p.ratio !== undefined) { state.ratio = p.ratio; lsSet("ratio", p.ratio); paintChips(); did = true; }
     if (p.bp !== undefined) { el.bp.value = String(p.bp); lsSet("bp", el.bp.value); did = true; }
+    if (p.acct !== undefined) { el.acct.value = String(p.acct); lsSet("acct", el.acct.value); state.mode = "allin"; lsSet("mode", "allin"); did = true; }
     if (did) render();
     return did;
   }
@@ -214,7 +241,7 @@
     if (best.p.repeat && score(best.p) === 1) { speak(spoken()); $("voiceNote").textContent = ""; return; }
     applyParsed(best.p); pushHist();
     var note = [];
-    ["entry", "stop", "pl", "risk", "ratio", "bp"].forEach(function (k) { if (best.p[k] !== undefined) note.push((k === "pl" ? "pullback low" : k) + " " + best.p[k]); });
+    ["entry", "stop", "pl", "risk", "ratio", "bp", "acct"].forEach(function (k) { if (best.p[k] !== undefined) note.push((k === "pl" ? "pullback low" : k) + " " + best.p[k]); });
     $("voiceNote").textContent = "Applied: " + note.join(", ");
     if (state.auto || best.p.repeat) speak(spoken());
   }

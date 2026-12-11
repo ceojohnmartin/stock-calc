@@ -58,17 +58,25 @@ h1 b{color:var(--up)}
 .voice small:empty{display:none}
 /* main outputs */
 .main3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-.big{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:16px;padding:10px 10px 11px;min-width:0;text-align:center}
+.big{overflow:hidden;background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:16px;padding:10px 10px 11px;min-width:0;text-align:center}
 .big .v{font:800 40px/1.05 var(--mono);letter-spacing:-.03em;margin-top:7px;white-space:nowrap}
 .big .s{font:600 11px/1.2 var(--mono);color:var(--ink3);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .big.sl .v{color:var(--down)} .big.tp .v{color:var(--up)} .big.sh .v{color:#fff}
+.money2{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.money2 .big{padding:9px 10px 10px}
+.money2 .v{font-size:38px}
+.big.ml{border-color:rgba(255,84,112,.35)} .big.mp{border-color:rgba(47,210,122,.35)}
+.daywarn{color:#fff;background:rgba(255,84,112,.18);border:1px solid var(--down);border-radius:12px;padding:9px 12px;font-weight:700}
+.seg3{display:grid;grid-template-columns:1fr 1fr;background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:3px;gap:3px}
+.seg3 button{min-height:42px;border-radius:9px;font-weight:700;font-size:14px;color:var(--ink3);padding:4px}
+.seg3 button[aria-pressed="true"]{background:var(--acc);color:#fff}
 #out.err .v{color:var(--ink3)!important}
 .stopnote{font-size:12.5px;color:var(--ink3);text-align:center}
 .stopnote b{color:var(--gold);font-weight:600}
 #msg:empty{display:none}
 #msg{font-size:13.5px;font-weight:600;line-height:1.3}
 #msg .e{color:var(--down)} #msg .w{color:var(--gold)} #msg .n{color:var(--ink3)}
-.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .tile{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:8px 10px;min-width:0}
 .tile .v{font:700 20px/1.1 var(--mono);margin-top:5px;white-space:nowrap}
 .tile .s{font:600 11px/1.2 var(--mono);color:var(--ink3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -124,8 +132,9 @@ table.tiers td:last-child{width:46%}
   .tile .v{font-size:26px}
   .stopnote{font-size:14px}
 }
-@media (min-width:600px) and (max-width:899px){.big .v{font-size:52px}.entrybox input{font-size:66px}}
-@media (max-height:700px) and (max-width:899px){.entrybox input{font-size:48px}.big .v{font-size:36px}#app{gap:6px}.nudge button{height:34px}}
+@media (min-width:900px){.money2 .v{font-size:56px}}
+@media (min-width:600px) and (max-width:899px){.money2 .v{font-size:48px}.big .v{font-size:52px}.entrybox input{font-size:66px}}
+@media (max-height:700px) and (max-width:899px){.money2 .v{font-size:34px}.entrybox input{font-size:48px}.big .v{font-size:36px}#app{gap:6px}.nudge button{height:34px}}
 </style>
 </head>
 <body>
@@ -173,11 +182,17 @@ table.tiers td:last-child{width:46%}
       <details id="setBox">
         <summary>Settings <span class="tag" id="setTag"></span></summary>
         <div class="dbody">
+          <div class="field"><span class="lbl">Position size</span>
+            <div class="seg3" role="group" aria-label="Sizing mode"><button type="button" id="modeAll" aria-pressed="true">All in (account size)</button><button type="button" id="modeRisk" aria-pressed="false">Max risk $</button></div></div>
           <div class="srow">
-            <div class="field"><label class="lbl" for="risk">Max risk $</label>
+            <div class="field" id="fAcct"><label class="lbl" for="acct">Account size $</label>
+              <input id="acct" inputmode="decimal" type="text" autocomplete="off" spellcheck="false" value="700"></div>
+            <div class="field" id="fRisk"><label class="lbl" for="risk">Max risk $</label>
               <input id="risk" inputmode="decimal" type="text" autocomplete="off" spellcheck="false" value="25"></div>
             <div class="field"><label class="lbl" for="bp">Buying power (optional)</label>
               <input id="bp" inputmode="decimal" type="text" autocomplete="off" spellcheck="false" placeholder="opt."></div>
+            <div class="field"><label class="lbl" for="daily">Daily loss limit $</label>
+              <input id="daily" inputmode="decimal" type="text" autocomplete="off" spellcheck="false" value="75"></div>
           </div>
           <div class="field"><span class="lbl">Reward ratio (take profit = entry + ratio &times; stop distance)</span>
             <div class="chips" id="chips"><button class="chip" type="button" data-r="1.5" aria-pressed="false">1.5</button><button class="chip" type="button" data-r="2" aria-pressed="true">2</button><button class="chip" type="button" data-r="3" aria-pressed="false">3</button></div></div>
@@ -196,10 +211,12 @@ table.tiers td:last-child{width:46%}
           <div class="big tp"><div class="lbl">Take profit</div><div class="v" id="oTarget">&mdash;</div><div class="s" id="oTpS">&nbsp;</div></div>
           <div class="big sh"><div class="lbl">Shares</div><div class="v" id="oShares">&mdash;</div><div class="s" id="oSharesS">&nbsp;</div></div>
         </div>
+        <div class="money2">
+          <div class="big ml"><div class="lbl">Loss at stop</div><div class="v red" id="oLoss">&mdash;</div></div>
+          <div class="big mp"><div class="lbl">Profit at target</div><div class="v grn" id="oGain">&mdash;</div></div>
+        </div>
         <div class="stopnote" id="stopNote" style="margin-top:6px"></div>
         <div class="tiles" style="margin-top:8px">
-          <div class="tile"><div class="lbl">$ at risk</div><div class="v red" id="oRisk">&mdash;</div></div>
-          <div class="tile"><div class="lbl">Profit</div><div class="v grn" id="oProfit">&mdash;</div></div>
           <div class="tile"><div class="lbl">Sell half</div><div class="v" id="oHalf">&mdash;</div><div class="s" id="oHalfS">&nbsp;</div></div>
           <div class="tile" id="tCost"><div class="lbl">Cost</div><div class="v" id="oCost">&mdash;</div><div class="s" id="oCostS">&nbsp;</div></div>
         </div>

@@ -19,10 +19,11 @@
     if (!has(o.entry) || !has(o.stop)) { res.neutral = true; res.error = "Enter your entry and stop"; return res; }
     if (!(entry > 0) || !(stop > 0)) { res.error = "Prices must be above zero"; return res; }
     if (stop >= entry) { res.error = "Stop must be below entry (long trades only)"; return res; }
-    if (!has(o.risk) || !(risk > 0)) { res.error = "Set your max risk $"; return res; }
+    var fixedShares = has(o.shares) ? Math.max(0, Math.floor(+o.shares)) : null;
+    if (fixedShares === null && (!has(o.risk) || !(risk > 0))) { res.error = "Set your max risk $"; return res; }
     if (!has(o.ratio) || !(ratio > 0)) ratio = 2;
     var rps = r4(entry - stop);
-    var shares = Math.floor(risk / rps + 1e-9);
+    var shares = fixedShares !== null ? fixedShares : Math.floor(risk / rps + 1e-9);
     var dec = entry >= 1 ? 2 : 4;
     var target = r4(entry + ratio * rps);
     var atRisk = r2(shares * rps);
@@ -38,7 +39,7 @@
     res.stopStr = priceStr(stop, entry);
     if (rps < 0.01 - 1e-9) res.warnings.push("Risk per share is under 1\u00A2. Check your stop; slippage could wipe out the target.");
     if (rps / entry > 0.10 + 1e-9) res.warnings.push("Stop is more than 10% below entry. That's a wide stop for a day trade.");
-    if (shares === 0) res.warnings.push("Max risk $" + money(risk) + " can't buy even 1 share at this stop (1 share risks $" + money(rps) + ").");
+    if (shares === 0) res.warnings.push(fixedShares !== null ? "Account size can't buy even 1 share at this entry." : "Max risk $" + money(risk) + " can't buy even 1 share at this stop (1 share risks $" + money(rps) + ").");
     var bp = o.bp;
     if (has(bp) && +bp > 0) {
       res.bp = +bp; res.maxAffordable = Math.floor(+bp / entry + 1e-9);
@@ -197,6 +198,7 @@
   var KEYS = [
     [["stop", "loss"], "stop"], [["stops"], "stop"], [["stop"], "stop"],
     [["low", "of", "the", "pullback"], "pl"], [["pullback", "low"], "pl"], [["pull", "back", "low"], "pl"], [["pull", "back"], "pl"], [["pullback"], "pl"], [["low"], "pl"],
+    [["account", "size"], "acct"], [["account"], "acct"], [["all", "in"], "acct"],
     [["buying", "power"], "bp"], [["power"], "bp"], [["bp"], "bp"],
     [["max", "risk"], "risk"], [["risking"], "risk"], [["risk"], "risk"],
     [["target", "ratio"], "ratio"], [["reward", "ratio"], "ratio"], [["ratio"], "ratio"], [["reward"], "ratio"],
@@ -223,7 +225,7 @@
     segs.forEach(function (s) {
       if (s.key === "clear") { out.clear = true; return; }
       if (s.key === "repeat") { out.repeat = true; return; }
-      var mode = (s.key === "risk" || s.key === "bp" || s.key === "ratio") ? "int" : "price";
+      var mode = (s.key === "risk" || s.key === "bp" || s.key === "ratio" || s.key === "acct") ? "int" : "price";
       var v = parseNumberTokens(s.toks, mode);
       if (v !== null) out[s.key] = v;
     });
@@ -240,7 +242,7 @@
   var DEFAULT_TIERS = [
     { key: "u1", label: "Under $1", dist: 0.03 },
     { key: "1_2", label: "$1\u2013$2", dist: 0.05 },
-    { key: "2_5", label: "$2\u2013$5", dist: 0.10 },
+    { key: "2_5", label: "$2\u2013$5", dist: 0.15 },
     { key: "5_10", label: "$5\u2013$10", dist: 0.15 },
     { key: "10_20", label: "$10\u2013$20", dist: 0.20 },
     { key: "20p", label: "$20+", pct: 1 }
@@ -267,7 +269,9 @@
     var has = function (v) { return v !== "" && v !== null && v !== undefined && isFinite(+v); };
     if (!has(o.entry)) { res.neutral = true; res.error = "Enter or say your entry price"; return res; }
     if (!(entry > 0)) { res.error = "Entry must be above zero"; return res; }
-    if (!has(o.risk) || !(risk > 0)) { res.error = "Set your max risk $ in settings"; return res; }
+    var allin = o.mode === "allin";
+    if (allin) { if (!has(o.account) || !(+o.account > 0)) { res.error = "Set your account size in settings"; return res; } }
+    else if (!has(o.risk) || !(risk > 0)) { res.error = "Set your max risk $ in settings"; return res; }
     if (!has(o.ratio) || !(ratio > 0)) ratio = 2;
     var stop, source;
     var tier = autoDistance(entry, o.tiers);
@@ -279,21 +283,37 @@
       stop = r4(entry - tier.dist); source = "auto";
       if (stop <= 0) { res.error = "Entry is too low for a " + cents(tier.dist) + " stop"; return res; }
     }
-    var r = compute({ entry: entry, stop: stop, risk: risk, ratio: ratio, bp: o.bp });
+    var co = { entry: entry, stop: stop, risk: risk, ratio: ratio, bp: o.bp };
+    if (allin) co.shares = Math.floor(+o.account / entry + 1e-9);
+    var r = compute(co);
     if (!r.ok) { res.error = r.error; return res; }
+    res.mode = allin ? "allin" : "risk";
+    if (allin) res.account = +o.account;
     for (var k in r) res[k] = r[k];
     res.dist = r.rps; res.source = source; res.tier = tier;
     res.stopStr = stop.toFixed(entry >= 1 ? 2 : 4);
     if (source === "auto") res.stopNote = "Auto stop: " + cents(tier.dist) + " under entry (tier " + tier.label + ")";
     else res.stopNote = "Stop: 1\u00A2 under pullback low " + res.pullbackLow.toFixed(entry >= 1 ? 2 : 4) + " (" + cents(res.dist) + ")";
+    addDayWarning(res, o.dailyLimit);
     return res;
+  }
+  // red warning when the loss at the stop is $50 or more
+  function addDayWarning(r, dailyLimit) {
+    var lim = +dailyLimit > 0 ? +dailyLimit : 75;
+    if (r.ok && r.atRisk >= 50 - 1e-9) {
+      r.dayWarn = true;
+      r.dayWarnText = "This one loss (\u2212$" + money(r.atRisk) + ") is " + (r.atRisk >= lim ? "your whole" : "most of your") + " \u2212$" + (Math.round(lim * 100) / 100) + " day. Warning only.";
+    }
+    return r;
   }
   function speakAuto(r) {
     if (!r.ok) return r.error + ".";
-    var s = "Stop " + r.stopStr + ". Take profit " + r.targetStr + ". " + r.shares + (r.shares === 1 ? " share." : " shares.");
+    var s = r.shares + (r.shares === 1 ? " share. " : " shares. ") + "Stop " + r.stopStr + ". Take profit " + r.targetStr + ". ";
+    s += "Lose " + money(r.atRisk) + " dollars at the stop, make " + money(r.profit) + " dollars at the target.";
+    if (r.dayWarn) s += " Warning, this one loss is " + (r.atRisk >= (r.dailyLimit || 75) ? "your whole" : "most of your") + " day.";
     if (r.overBP) s += " Warning, over buying power.";
     else if (r.warnings.length) s += " Warning, check your stop.";
     return s;
   }
-  return { DEFAULT_TIERS: DEFAULT_TIERS, autoDistance: autoDistance, autoCalc: autoCalc, speakAuto: speakAuto, cents: cents, compute: compute, spokenResult: spokenResult, parseCommand: parseCommand, parseNumber: parseNumber, tokenize: tokenize, money: money, r2: r2, r4: r4 };
+  return { DEFAULT_TIERS: DEFAULT_TIERS, autoDistance: autoDistance, autoCalc: autoCalc, speakAuto: speakAuto, addDayWarning: addDayWarning, cents: cents, compute: compute, spokenResult: spokenResult, parseCommand: parseCommand, parseNumber: parseNumber, tokenize: tokenize, money: money, r2: r2, r4: r4 };
 });
