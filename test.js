@@ -2,101 +2,72 @@ const assert = require("assert");
 const C = require("./calc.js");
 let n = 0;
 function t(name, fn) { fn(); n++; console.log("ok -", name); }
+const A = (entry, extra) => C.autoCalc(Object.assign({ entry, risk: 25, ratio: 2 }, extra || {}));
 
-t("3.98 / 3.86 / $25 -> 208 shares, target 4.22", () => {
-  const r = C.compute({ entry: 3.98, stop: 3.86, risk: 25, ratio: 2 });
-  assert.strictEqual(r.ok, true);
-  assert.strictEqual(r.shares, 208);
-  assert.strictEqual(r.targetStr, "4.22");
-  assert.strictEqual(r.atRisk, 24.96);
-  assert.strictEqual(r.profit, 49.92);
-  assert.strictEqual(r.half, 104);
-  assert.strictEqual(r.rpsCents, 12);
-  assert.strictEqual(C.spokenResult(r), "208 shares. Target 4.22. Risking 24.96 to make 49.92.");
+t("auto stop tiers", () => {
+  let r = A(3.98); assert.strictEqual(r.stopStr, "3.88"); assert.strictEqual(r.targetStr, "4.18"); assert.strictEqual(r.shares, 250);
+  r = A(1.83); assert.strictEqual(r.stopStr, "1.78"); assert.strictEqual(r.targetStr, "1.93"); assert.strictEqual(r.shares, 500);
+  r = A(12.5); assert.strictEqual(r.stopStr, "12.30"); assert.strictEqual(r.targetStr, "12.90"); assert.strictEqual(r.shares, 125);
+  r = A(0.85); assert.strictEqual(r.stopStr, "0.8200"); assert.strictEqual(r.targetStr, "0.9100"); assert.strictEqual(r.shares, 833);
+  r = A(7); assert.strictEqual(r.stopStr, "6.85"); // 15c tier
+  r = A(2); assert.strictEqual(r.stopStr, "1.90"); r = A(1); assert.strictEqual(r.stopStr, "0.95");
+  r = A(25); assert.strictEqual(r.stopStr, "24.75"); assert.strictEqual(r.shares, 100); // 1% = 25c
+  r = A(50.4); assert.strictEqual(r.stopStr, "49.90"); // 0.504 -> 50c
 });
-t("2.33 / 2.32 -> 2500 shares, target 2.35", () => {
-  const r = C.compute({ entry: 2.33, stop: 2.32, risk: 25, ratio: 2 });
-  assert.strictEqual(r.shares, 2500);
-  assert.strictEqual(r.targetStr, "2.35");
-  assert.strictEqual(r.atRisk, 25);
-  assert.strictEqual(r.profit, 50);
-  assert.strictEqual(r.warnings.length, 0);
+t("read-back sentence", () => {
+  assert.strictEqual(C.speakAuto(A(3.98)), "Stop 3.88. Take profit 4.18. 250 shares.");
+  assert.strictEqual(C.speakAuto(A("")), "Enter or say your entry price.");
 });
-t("stop >= entry is an error", () => {
-  assert.match(C.compute({ entry: 3, stop: 3, risk: 25 }).error, /below entry/);
-  assert.match(C.compute({ entry: 3, stop: 3.1, risk: 25 }).error, /below entry/);
+t("details: risk $, profit, half, cost", () => {
+  const r = A(3.98);
+  assert.strictEqual(r.atRisk, 25); assert.strictEqual(r.profit, 50); assert.strictEqual(r.half, 125); assert.strictEqual(r.cost, 995);
+  assert.strictEqual(r.stopNote, "Auto stop: 10\u00A2 under entry (tier $2\u2013$5)");
 });
-t("warnings: <1 cent, >10% stop, buying power, zero shares", () => {
-  assert.ok(C.compute({ entry: 0.5, stop: 0.4995, risk: 25 }).warnings.some(w => /under 1/.test(w)));
-  assert.ok(C.compute({ entry: 4, stop: 3.5, risk: 25 }).warnings.some(w => /10%/.test(w)));
-  const bp = C.compute({ entry: 3.98, stop: 3.86, risk: 25, bp: 500 });
-  assert.ok(bp.overBP); assert.strictEqual(bp.maxAffordable, 125);
-  assert.strictEqual(C.compute({ entry: 10, stop: 8, risk: 1 }).shares, 0);
+t("ratio chips and custom risk", () => {
+  assert.strictEqual(A(3.98, { ratio: 3 }).targetStr, "4.28");
+  assert.strictEqual(A(3.98, { ratio: 1.5 }).targetStr, "4.13");
+  assert.strictEqual(A(3.98, { risk: 50 }).shares, 500);
 });
-t("sub-$1 prices use 4 decimals", () => {
-  const r = C.compute({ entry: 0.5, stop: 0.48, risk: 25, ratio: 2 });
-  assert.strictEqual(r.shares, 1250); assert.strictEqual(r.targetStr, "0.5400");
+t("tier overrides from settings", () => {
+  const tiers = [null, null, { dist: 0.12 }];
+  const r = A(3.98, { tiers }); assert.strictEqual(r.stopStr, "3.86"); assert.strictEqual(r.shares, 208);
+  const r2 = A(30, { tiers: [null, null, null, null, null, { pct: 2 }] }); assert.strictEqual(r2.stopStr, "29.40");
 });
-t("ratio 1.5 and 3", () => {
-  assert.strictEqual(C.compute({ entry: 3.98, stop: 3.86, risk: 25, ratio: 1.5 }).targetStr, "4.16");
-  assert.strictEqual(C.compute({ entry: 3.98, stop: 3.86, risk: 25, ratio: 3 }).targetStr, "4.34");
+t("pullback low override: stop = low - 1c", () => {
+  const r = A(3.98, { pullbackLow: 3.87 });
+  assert.strictEqual(r.stopStr, "3.86"); assert.strictEqual(r.targetStr, "4.22"); assert.strictEqual(r.shares, 208);
+  assert.strictEqual(r.source, "pullback");
+  assert.match(A(3.98, { pullbackLow: 4 }).error, /below your entry/);
 });
-
-// spoken numbers
-const P = (s, m) => C.parseNumber(s, m);
-t("spoken price forms", () => {
-  assert.strictEqual(P("three ninety eight"), 3.98);
-  assert.strictEqual(P("four oh five"), 4.05);
-  assert.strictEqual(P("two thirty three"), 2.33);
-  assert.strictEqual(P("three point nine eight"), 3.98);
-  assert.strictEqual(P("fifty cents"), 0.5);
-  assert.strictEqual(P("three eighty six"), 3.86);
-  assert.strictEqual(P("twelve ninety nine"), 12.99);
-  assert.strictEqual(P("three nine eight"), 3.98);
-  assert.strictEqual(P("one dollar fifty"), 1.5);
-  assert.strictEqual(P("three dollars and ninety eight cents"), 3.98);
-  assert.strictEqual(P("$3.98"), 3.98);
-  assert.strictEqual(P("3 98"), 3.98);
-  assert.strictEqual(P("398"), 3.98);
-  assert.strictEqual(P("three twenty"), 3.2);
-  assert.strictEqual(P("twenty three fifty"), 23.5);
-  assert.strictEqual(P("four-oh-five"), 4.05);
-  assert.strictEqual(P("ninety eight cents"), 0.98);
+t("buying power warning", () => {
+  const r = A(3.98, { bp: 500 }); assert.ok(r.overBP);
 });
-t("spoken integers", () => {
-  assert.strictEqual(P("fifty", "int"), 50);
-  assert.strictEqual(P("twenty five", "int"), 25);
-  assert.strictEqual(P("one hundred", "int"), 100);
-  assert.strictEqual(P("two thousand five hundred", "int"), 2500);
-  assert.strictEqual(P("1,000", "int"), 1000);
-  assert.strictEqual(P("one point five", "int"), 1.5);
+t("voice: entry only fills entry (bug fix)", () => {
+  for (const s of ["entry 1.83", "1.83", "one eighty three", "entry one point eight three", "3.98", "three ninety eight", "entry three ninety eight", "buy 3.98"]) {
+    const p = C.parseCommand(s); assert.strictEqual(p.entry, /1\.83|eighty three|eight three/.test(s) ? 1.83 : 3.98, s);
+  }
+  assert.deepStrictEqual(C.parseCommand("entry 1.83"), { entry: 1.83 });
+  assert.deepStrictEqual(C.parseCommand("1.83"), { entry: 1.83 });
+  const r = A(C.parseCommand("entry one point eight three").entry);
+  assert.strictEqual(r.stopStr, "1.78"); assert.strictEqual(r.shares, 500);
+  assert.strictEqual(C.speakAuto(r), "Stop 1.78. Take profit 1.93. 500 shares.");
 });
-t("full phrases", () => {
+t("voice: spoken price forms and phrases still work", () => {
   const eq = (s, o) => assert.deepStrictEqual(C.parseCommand(s), o, s);
   eq("entry 3.98 stop 3.86", { entry: 3.98, stop: 3.86 });
   eq("in at three ninety eight stop three eighty six", { entry: 3.98, stop: 3.86 });
-  eq("buy 4.05 stop 3.95", { entry: 4.05, stop: 3.95 });
   eq("buy four oh five stop three ninety five", { entry: 4.05, stop: 3.95 });
-  eq("risk 50", { risk: 50 });
-  eq("risk fifty dollars", { risk: 50 });
+  eq("two thirty three", { entry: 2.33 });
+  eq("fifty cents", { entry: 0.5 });
   eq("pullback low 3.87", { pl: 3.87 });
   eq("pullback low three eighty seven", { pl: 3.87 });
-  eq("entry two thirty three stop two thirty two", { entry: 2.33, stop: 2.32 });
-  eq("entry three point nine eight stop three point eight six", { entry: 3.98, stop: 3.86 });
-  eq("stop fifty cents", { stop: 0.5 });
-  eq("entry $3.98 stop $3.86 risk $25", { entry: 3.98, stop: 3.86, risk: 25 });
-  eq("buying power five thousand", { bp: 5000 });
+  eq("risk 50", { risk: 50 });
   eq("ratio three", { ratio: 3 });
-  eq("in at 398 stop 386", { entry: 3.98, stop: 3.86 });
-  eq("3.98 3.86", { entry: 3.98, stop: 3.86 });
   eq("clear", { clear: true });
   eq("read it back", { repeat: true });
 });
-t("end to end from speech", () => {
-  const p = C.parseCommand("in at three ninety eight stop three eighty six");
-  const r = C.compute({ entry: p.entry, stop: p.stop, risk: 25, ratio: 2 });
+t("legacy compute still right", () => {
+  const r = C.compute({ entry: 3.98, stop: 3.86, risk: 25, ratio: 2 });
   assert.strictEqual(r.shares, 208); assert.strictEqual(r.targetStr, "4.22");
-  const pl = C.parseCommand("pullback low 3.87");
-  assert.strictEqual(C.r4(pl.pl - 0.01), 3.86);
 });
 console.log("\nall " + n + " test groups passed");

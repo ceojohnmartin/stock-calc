@@ -230,9 +230,70 @@
     if (!hit) { // bare "3.98 3.86": first = entry, second = stop
       var nums = toks.filter(function (t) { return /^\d+(\.\d+)?$/.test(t); }).map(parseFloat);
       if (nums.length === 2) { out.entry = nums[0]; out.stop = nums[1]; }
+      else if (toks.length) { var b = parseNumberTokens(toks, "price"); if (b !== null && b > 0) out.entry = b; }
     }
     return out;
   }
 
-  return { compute: compute, spokenResult: spokenResult, parseCommand: parseCommand, parseNumber: parseNumber, tokenize: tokenize, money: money, r2: r2, r4: r4 };
+
+  /* ---------- auto stop tiers ---------- */
+  var DEFAULT_TIERS = [
+    { key: "u1", label: "Under $1", dist: 0.03 },
+    { key: "1_2", label: "$1\u2013$2", dist: 0.05 },
+    { key: "2_5", label: "$2\u2013$5", dist: 0.10 },
+    { key: "5_10", label: "$5\u2013$10", dist: 0.15 },
+    { key: "10_20", label: "$10\u2013$20", dist: 0.20 },
+    { key: "20p", label: "$20+", pct: 1 }
+  ];
+  function tierIndex(entry) {
+    if (entry < 1) return 0; if (entry < 2) return 1; if (entry < 5) return 2;
+    if (entry < 10) return 3; if (entry < 20) return 4; return 5;
+  }
+  // tiers: optional array of {dist (dollars)} or {pct} overriding defaults
+  function autoDistance(entry, tiers) {
+    var i = tierIndex(entry), t = DEFAULT_TIERS[i], o = tiers && tiers[i];
+    var d;
+    if (o && isFinite(+o.dist) && +o.dist > 0) d = +o.dist;
+    else if (t.pct) d = Math.round(entry * (o && +o.pct > 0 ? +o.pct : t.pct)) / 100; // 1% rounded to a cent
+    else d = t.dist;
+    return { dist: r4(d), label: t.label, index: i };
+  }
+  function cents(d) { var c = d * 100; return (Math.abs(c - Math.round(c)) < 1e-6 ? Math.round(c) : +c.toFixed(2)) + "\u00A2"; }
+
+  // o: {entry, risk, ratio, bp, tiers, pullbackLow}
+  function autoCalc(o) {
+    var res = { ok: false, error: null, warnings: [], neutral: false, auto: true };
+    var entry = +o.entry, risk = +o.risk, ratio = +o.ratio;
+    var has = function (v) { return v !== "" && v !== null && v !== undefined && isFinite(+v); };
+    if (!has(o.entry)) { res.neutral = true; res.error = "Enter or say your entry price"; return res; }
+    if (!(entry > 0)) { res.error = "Entry must be above zero"; return res; }
+    if (!has(o.risk) || !(risk > 0)) { res.error = "Set your max risk $ in settings"; return res; }
+    if (!has(o.ratio) || !(ratio > 0)) ratio = 2;
+    var stop, source;
+    var tier = autoDistance(entry, o.tiers);
+    if (has(o.pullbackLow) && +o.pullbackLow > 0) {
+      stop = r4(+o.pullbackLow - 0.01); source = "pullback";
+      res.pullbackLow = +o.pullbackLow;
+      if (stop >= entry) { res.error = "Pullback low must be below your entry"; return res; }
+    } else {
+      stop = r4(entry - tier.dist); source = "auto";
+      if (stop <= 0) { res.error = "Entry is too low for a " + cents(tier.dist) + " stop"; return res; }
+    }
+    var r = compute({ entry: entry, stop: stop, risk: risk, ratio: ratio, bp: o.bp });
+    if (!r.ok) { res.error = r.error; return res; }
+    for (var k in r) res[k] = r[k];
+    res.dist = r.rps; res.source = source; res.tier = tier;
+    res.stopStr = stop.toFixed(entry >= 1 ? 2 : 4);
+    if (source === "auto") res.stopNote = "Auto stop: " + cents(tier.dist) + " under entry (tier " + tier.label + ")";
+    else res.stopNote = "Stop: 1\u00A2 under pullback low " + res.pullbackLow.toFixed(entry >= 1 ? 2 : 4) + " (" + cents(res.dist) + ")";
+    return res;
+  }
+  function speakAuto(r) {
+    if (!r.ok) return r.error + ".";
+    var s = "Stop " + r.stopStr + ". Take profit " + r.targetStr + ". " + r.shares + (r.shares === 1 ? " share." : " shares.");
+    if (r.overBP) s += " Warning, over buying power.";
+    else if (r.warnings.length) s += " Warning, check your stop.";
+    return s;
+  }
+  return { DEFAULT_TIERS: DEFAULT_TIERS, autoDistance: autoDistance, autoCalc: autoCalc, speakAuto: speakAuto, cents: cents, compute: compute, spokenResult: spokenResult, parseCommand: parseCommand, parseNumber: parseNumber, tokenize: tokenize, money: money, r2: r2, r4: r4 };
 });
